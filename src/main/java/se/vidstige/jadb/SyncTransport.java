@@ -6,8 +6,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
-import java.util.Deque;
-import java.util.LinkedList;
+import java.util.Objects;
 import java.util.logging.Logger;
 
 
@@ -143,62 +142,54 @@ public class SyncTransport {
         }
     }
 
-    private int readChunk(Deque<Byte> deque) throws IOException {
+    /** @return the data of the next chunk, null at the end */
+    private byte[] readChunk() throws IOException {
         String id = readString(4);
         int n = readInt();
         if ("FAIL".equals(id)) {
             throw new JadbException(readString(n));
         }
-        if (!"DATA".equals(id)) return -1;
+        if (!"DATA".equals(id)) return null;
         byte[] buffer = new byte[n];
         input.readFully(buffer, 0, n);
-        for (int i = 0; i < n; i++) {
-            deque.offer(buffer[i]);
-        }
-logger.finest("readChunk: " + n + "/" + deque.size());
-        return n;
+logger.finest("readChunk: " + n);
+        return buffer;
     }
 
     public InputStream readChunks(Runnable onClose) {
         return new InputStream() {
-            Deque<Byte> deque = new LinkedList<>();
-            boolean eof;
-            void readInternal() throws IOException {
-                if (!eof) {
-                    int n = readChunk(deque);
-                    if (n == -1) {
-                        eof = true;
-                    }
+            /** the current chunk, null at the end */
+            private byte[] chunk = new byte[0];
+            /** the next position in the chunk */
+            private int position;
+
+            /** reads the next chunk when the current one is used up, @return false at the end */
+            private boolean fill() throws IOException {
+                while (chunk != null && position == chunk.length) {
+                    chunk = readChunk();
+                    position = 0;
                 }
+                return chunk != null;
             }
+
             @Override
             public int read(byte[] b, int off, int len) throws IOException {
-                readInternal();
-                if (deque.size() == 0) {
+                Objects.checkFromIndexSize(off, len, b.length);
+                if (len == 0) {
+                    return 0;
+                }
+                if (!fill()) {
                     return -1;
                 }
-                int i;
-                for (i = 0; i < Math.min(len, deque.size()); i++) {
-                    if (deque.peek() == null) {
-                        break;
-                    }
-                    b[off + i] = deque.poll();
-                }
-logger.finest("read: " + i + "/" + deque.size());
-                return i;
+                int n = Math.min(len, chunk.length - position);
+                System.arraycopy(chunk, position, b, off, n);
+                position += n;
+                return n;
             }
 
             @Override
             public int read() throws IOException {
-                readInternal();
-                if (deque.size() == 0) {
-                    return -1;
-                }
-                if (deque.peek() == null) {
-                    return -1;
-                }
-logger.finest("read: 1/" + deque.size());
-                return deque.poll();
+                return fill() ? chunk[position++] & 0xff : -1;
             }
 
             @Override
